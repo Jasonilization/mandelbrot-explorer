@@ -14,19 +14,25 @@ APP_DIR="dist/${APP_NAME}.app"
 
 echo "==> Building release binary"
 swift build -c release
+# Resolve the real products dir (".build/release" may be a symlink that
+# plain `find` won't descend, which previously skipped the resource bundle
+# and shipped a crashing app).
+BIN_PATH="$(swift build -c release --show-bin-path)"
 
 echo "==> Assembling app bundle at ${APP_DIR}"
 rm -rf "dist"
 mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
 
-cp "${BUILD_DIR}/MandelbrotExplorer" "${APP_DIR}/Contents/MacOS/MandelbrotExplorer"
+cp "${BIN_PATH}/MandelbrotExplorer" "${APP_DIR}/Contents/MacOS/MandelbrotExplorer"
 
 # SwiftPM resource bundle (contains Shaders.metal) -- must ship alongside the
-# executable for Bundle.module to find it at runtime.
-RESOURCE_BUNDLE=$(find "${BUILD_DIR}" -maxdepth 1 -name "*_MandelbrotExplorer.bundle" | head -n1)
-if [ -n "${RESOURCE_BUNDLE}" ]; then
-    cp -R "${RESOURCE_BUNDLE}" "${APP_DIR}/Contents/Resources/"
+# executable. Fail loudly if it's missing instead of shipping a broken app.
+RESOURCE_BUNDLE=$(find "${BIN_PATH}" -maxdepth 1 -name "*.bundle" -type d | head -n1)
+if [ -z "${RESOURCE_BUNDLE}" ]; then
+    echo "error: SwiftPM resource bundle not found in ${BIN_PATH}" >&2
+    exit 1
 fi
+cp -R "${RESOURCE_BUNDLE}" "${APP_DIR}/Contents/Resources/"
 
 cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -68,7 +74,7 @@ ICON_SRC="/tmp/mandelbrot_icon_src.png"
 ICONSET="/tmp/MandelbrotExplorer.iconset"
 rm -rf "${ICONSET}"
 mkdir -p "${ICONSET}"
-ICON_OUTPUT_PATH="${ICON_SRC}" "${BUILD_DIR}/MandelbrotExplorer" >/tmp/icon_gen.log 2>&1 || true
+ICON_OUTPUT_PATH="${ICON_SRC}" "${BIN_PATH}/MandelbrotExplorer" >/tmp/icon_gen.log 2>&1 || true
 
 if [ -f "${ICON_SRC}" ]; then
     for size in 16 32 64 128 256 512 1024; do
