@@ -49,6 +49,7 @@ final class FractalRenderer: NSObject, ObservableObject, MTKViewDelegate {
         didSet {
             guard isAutoZooming, !oldValue else { return }
             autoZoomLastTimestamp = CACurrentMediaTime()
+            autoZoomTargetPoint = nil
             wake()
         }
     }
@@ -56,6 +57,12 @@ final class FractalRenderer: NSObject, ObservableObject, MTKViewDelegate {
     @Published var autoZoomSpeed: Double = 1.3
 
     private var autoZoomLastTimestamp: CFTimeInterval = CACurrentMediaTime()
+    /// Detail-seeking auto-zoom: instead of always diving into screen
+    /// centre (often a smooth, boring blob), periodically sample the
+    /// current view and zoom toward the busiest boundary region found.
+    private var autoZoomTargetPoint: CGPoint?
+    private var autoZoomTargetSpan: Double = 0
+    private var autoZoomLastDetailSearch: CFTimeInterval = 0
 
     let device: MTLDevice
     private let queue: MTLCommandQueue
@@ -308,8 +315,84 @@ final class FractalRenderer: NSObject, ObservableObject, MTKViewDelegate {
             return
         }
         let factor = pow(autoZoomSpeed, dt)
+        let target = detailSeekingTarget(now: now, viewSize: viewSize)
+        viewport.zoom(by: factor, aroundScreenPoint: target, viewSize: viewSize)
+    }
+
+    /// Returns the screen point auto-zoom should dive toward: a nearby
+    /// region with dense Mandelbrot boundary detail, refreshed whenever
+    /// we've zoomed ~1.8x past the last pick (or every 3 seconds).
+    private func detailSeekingTarget(now: CFTimeInterval, viewSize: CGSize) -> CGPoint {
         let center = CGPoint(x: viewSize.width / 2, y: viewSize.height / 2)
-        viewport.zoom(by: factor, aroundScreenPoint: center, viewSize: viewSize)
+        guard viewport.zoomFactor < 1e12 else {
+            // Beyond double precision the coarse sampler can't see detail;
+            // keep diving toward the last pick (or centre).
+            return autoZoomTargetPoint ?? center
+        }
+        let needsNewTarget = autoZoomTargetPoint == nil
+            || viewport.spanX < autoZoomTargetSpan * 0.55
+            || now - autoZoomLastDetailSearch > 3.0
+        guard needsNewTarget else { return autoZoomTargetPoint ?? center }
+        autoZoomLastDetailSearch = now
+        autoZoomTargetSpan = viewport.spanX
+        let target = sampleDetailTarget(viewSize: viewSize) ?? center
+        autoZoomTargetPoint = target
+        return target
+    }
+
+    /// Coarse CPU sample of the current view scoring boundary density
+    /// (neighbouring escape counts that differ a lot = nearby detail),
+    /// returning the screen point of the busiest region.
+    private func sampleDetailTarget(viewSize: CGSize) -> CGPoint? {
+        let cols = 72
+        let rows = max(24, min(64, Int(72.0 * Double(viewSize.height) / max(1, viewSize.width))))
+        let maxIter = 160
+        let centre = viewport.centerApprox
+        let spanY = viewport.spanX * Double(viewSize.height) / Double(viewSize.width)
+        func escapeCount(re: Double, im: Double) -> Double {
+            var zr = 0.0, zi = 0.0
+            var i = 0
+            while i < maxIter {
+                let nzr = zr * zr - zi * zi + re
+                let nzi = 2 * zr * zi + im
+                zr = nzr; zi = nzi
+                if zr * zr + zi * zi > 256 { return Double(i) }
+                i += 1
+            }
+            return Double(maxIter)
+        }
+        var mus = [Double](repeating: 0, count: cols * rows)
+        for gy in 0..<rows {
+            let im = centre.y + (0.5 - (Double(gy) + 0.5) / Double(rows)) * spanY
+            for gx in 0..<cols {
+                let re = centre.x + ((Double(gx) + 0.5) / Double(cols) - 0.5) * viewport.spanX
+                mus[gy * cols + gx] = escapeCount(re: re, im: im)
+            }
+        }
+        var bestScore = 0.0
+        var bestX = cols / 2, bestY = rows / 2
+        for gy in 0..<rows {
+            for gx in 0..<cols {
+                let here = mus[gy * cols + gx]
+                var score = 0.0
+                if gx + 1 < cols { score += abs(here - mus[gy * cols + gx + 1]) }
+                if gy + 1 < rows { score += abs(here - mus[(gy + 1) * cols + gx]) }
+                let dxn = Double(gx) / Double(cols) - 0.5
+                let dyn = Double(gy) / Double(rows) - 0.5
+                let distNorm = sqrt(dxn * dxn + dyn * dyn) / 0.7071
+                score *= max(0.2, 1.0 - 0.35 * distNorm)
+                if score > bestScore {
+                    bestScore = score; bestX = gx; bestY = gy
+                }
+            }
+        }
+        guard bestScore > 0 else { return nil }
+        let x = (Double(bestX) + 0.5) / Double(cols) * Double(viewSize.width)
+        let y = (Double(bestY) + 0.5) / Double(rows) * Double(viewSize.height)
+        return CGPoint(
+            x: min(max(x, viewSize.width * 0.18), viewSize.width * 0.82),
+            y: min(max(y, viewSize.height * 0.18), viewSize.height * 0.82)
+        )
     }
 
     private func updateFPS(frameSeconds: Double) {
