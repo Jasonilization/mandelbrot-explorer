@@ -53,7 +53,7 @@ final class FractalRenderer: NSObject, ObservableObject, MTKViewDelegate {
         }
     }
     /// Zoom multiplier applied per second of auto-zoom, e.g. 1.15 = 15%/sec.
-    @Published var autoZoomSpeed: Double = 1.15
+    @Published var autoZoomSpeed: Double = 1.3
 
     private var autoZoomLastTimestamp: CFTimeInterval = CACurrentMediaTime()
 
@@ -324,7 +324,7 @@ final class FractalRenderer: NSObject, ObservableObject, MTKViewDelegate {
         let targetMs = 16.0
         if isAnimating {
             if lastFrameMs > targetMs * 1.3 {
-                qualityScale = max(0.28, qualityScale - 0.08)
+                qualityScale = max(0.55, qualityScale - 0.05)
             } else if lastFrameMs < targetMs * 0.6 {
                 qualityScale = min(1.0, qualityScale + 0.04)
             }
@@ -344,7 +344,7 @@ final class FractalRenderer: NSObject, ObservableObject, MTKViewDelegate {
         renderWidth = renderW
         renderHeight = renderH
 
-        let iterations = isAnimating ? min(maxIterations, 220) : maxIterations
+        let iterations = maxIterations
 
         guard let iterTex = makeOrReuseIterationTexture(width: renderW, height: renderH) else { return }
         guard stopsBuffer != nil else { return }
@@ -396,7 +396,7 @@ final class FractalRenderer: NSObject, ObservableObject, MTKViewDelegate {
         let renderW = max(8, Int(drawableSize.width * scale))
         let renderH = max(8, Int(drawableSize.height * scale))
 
-        let iterations = isAnimating ? min(maxIterations, 300) : maxIterations
+        let iterations = isAnimating ? min(maxIterations, 450) : maxIterations
         let signature = "\(viewport.center.re.terms)|\(viewport.center.im.terms)|\(viewport.spanX)|\(iterations)|\(renderW)x\(renderH)"
 
         if signature != lastPerturbationSignature && !perturbationBusy {
@@ -431,6 +431,7 @@ final class FractalRenderer: NSObject, ObservableObject, MTKViewDelegate {
         let generation = perturbationGeneration
 
         let centerDeep = viewport.center
+        let kickedSpan = viewport.spanX
         let pixelSize = viewport.spanX / Double(width)
         let precision = viewport.precisionTerms
 
@@ -446,6 +447,17 @@ final class FractalRenderer: NSObject, ObservableObject, MTKViewDelegate {
             )
             await MainActor.run {
                 guard let self, generation == self.perturbationGeneration else { return }
+                // During continuous zoom the viewport has moved on while this
+                // frame computed. Applying the stale result smears the image;
+                // discard it and let the next draw kick a fresh computation.
+                let zoomMoved = abs(log(self.viewport.spanX / kickedSpan)) > 0.02
+                if zoomMoved && self.isAnimating {
+                    self.perturbationBusy = false
+                    self.isRefining = false
+                    self.lastPerturbationSignature = ""
+                    self.wake()
+                    return
+                }
                 self.applyPerturbationResult(values, width: width, height: height)
                 self.perturbationBusy = false
                 self.isRefining = false

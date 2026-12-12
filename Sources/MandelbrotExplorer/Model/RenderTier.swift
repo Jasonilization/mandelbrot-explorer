@@ -23,8 +23,8 @@ enum RenderTier: String, CaseIterable {
 
     /// Zoom factor is defined as (initial view width) / (current view width).
     static func select(forZoom zoom: Double) -> RenderTier {
-        if zoom < 5e4 { return .float32 }
-        if zoom < 3e13 { return .doubleDouble }
+        if zoom < 2e3 { return .float32 }
+        if zoom < 1e12 { return .doubleDouble }
         return .perturbation
     }
 
